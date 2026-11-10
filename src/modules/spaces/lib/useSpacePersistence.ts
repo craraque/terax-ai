@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef } from "react";
+import type { AgentResumes } from "@/modules/agents/lib/resume";
+import { useAgentResumeStore } from "@/modules/agents/store/agentResumeStore";
 import type { Tab } from "@/modules/tabs";
 import { isSerializableTab, serializeTabs } from "./serialize";
 import { saveState } from "./store";
@@ -6,9 +8,14 @@ import { useSpaces } from "./useSpaces";
 
 const DEBOUNCE_MS = 3000;
 
-type Snapshot = { tabs: Tab[]; activeId: number; activeSpaceId: string };
+type Snapshot = {
+  tabs: Tab[];
+  activeId: number;
+  activeSpaceId: string;
+  resumes: AgentResumes;
+};
 
-type Params = Snapshot & {
+type Params = Omit<Snapshot, "resumes"> & {
   /** Gate writes until boot hydration finished, so restore never round-trips. */
   enabled: boolean;
 };
@@ -21,11 +28,12 @@ export function useSpacePersistence({
   activeSpaceId,
   enabled,
 }: Params) {
+  const resumes = useAgentResumeStore((s) => s.resumes);
   const last = useRef<Map<string, LastWrite>>(new Map());
   const seeded = useRef(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const latest = useRef<Snapshot>({ tabs, activeId, activeSpaceId });
-  latest.current = { tabs, activeId, activeSpaceId };
+  const latest = useRef<Snapshot>({ tabs, activeId, activeSpaceId, resumes });
+  latest.current = { tabs, activeId, activeSpaceId, resumes };
 
   // Seed each space's last-known active index from disk so the first flush
   // preserves it for spaces the user never opens (empty json forces one write
@@ -48,7 +56,7 @@ export function useSpacePersistence({
     }
 
     for (const [spaceId, group] of groups) {
-      const serialized = serializeTabs(group);
+      const serialized = serializeTabs(group, snap.resumes);
       const prev = last.current.get(spaceId);
       let activeTabIndex = prev?.activeTabIndex ?? 0;
       if (spaceId === snap.activeSpaceId) {
@@ -72,7 +80,7 @@ export function useSpacePersistence({
 
   useEffect(() => {
     if (!enabled) return;
-    const snap: Snapshot = { tabs, activeId, activeSpaceId };
+    const snap: Snapshot = { tabs, activeId, activeSpaceId, resumes };
     if (timer.current) clearTimeout(timer.current);
     timer.current = setTimeout(() => {
       timer.current = null;
@@ -81,7 +89,7 @@ export function useSpacePersistence({
     return () => {
       if (timer.current) clearTimeout(timer.current);
     };
-  }, [tabs, activeId, activeSpaceId, enabled, flush]);
+  }, [tabs, activeId, activeSpaceId, resumes, enabled, flush]);
 
   useEffect(() => {
     if (!enabled) return;

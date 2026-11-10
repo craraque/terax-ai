@@ -14,6 +14,7 @@ import {
   type OsNotificationResult,
   testAgentOsNotification,
 } from "@/modules/agents/lib/notify";
+import { enableAgentHooks } from "@/modules/control/agents";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import type { ThemePref } from "@/modules/settings/store";
 import {
@@ -24,6 +25,7 @@ import {
   setDefaultWorkspaceEnv,
   setExplorerGitDecorations,
   setRestoreWindowState,
+  setResumeAgentSessions,
   setShowHidden,
   setTerminalCursorBlink,
   setTerminalCursorStyle,
@@ -137,6 +139,7 @@ export function GeneralSection() {
   const agentNotificationSound = usePreferencesStore(
     (s) => s.agentNotificationSound,
   );
+  const resumeAgentSessions = usePreferencesStore((s) => s.resumeAgentSessions);
   const [notificationTest, setNotificationTest] =
     useState<NotificationTestState>("idle");
   const notificationTestPending =
@@ -174,6 +177,19 @@ export function GeneralSection() {
       .then(setWslDistros)
       .catch(() => {});
   }, []);
+
+  const onToggleResumeAgents = async (next: boolean) => {
+    if (next) {
+      // Session ids come from the hooks, so they must be in place first.
+      try {
+        await enableAgentHooks("claude");
+      } catch (e) {
+        console.error("could not enable Claude Code hooks", e);
+        return;
+      }
+    }
+    await setResumeAgentSessions(next);
+  };
 
   const onToggleAutostart = async (next: boolean) => {
     try {
@@ -594,6 +610,15 @@ export function GeneralSection() {
             checked={agentNotificationSound}
             disabled={!agentNotifications || notificationTestPending}
             onCheckedChange={(v) => void setAgentNotificationSound(v)}
+          />
+        </SettingRow>
+        <SettingRow
+          title="Resume coding agents on launch"
+          description="Reopen the Claude Code conversation that was running in each terminal when Terax quit. Installs Terax's Claude Code hooks."
+        >
+          <Switch
+            checked={resumeAgentSessions}
+            onCheckedChange={(v) => void onToggleResumeAgents(v)}
           />
         </SettingRow>
       </div>

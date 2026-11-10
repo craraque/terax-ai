@@ -1,4 +1,6 @@
 import { native } from "@/modules/ai/lib/native";
+import type { AgentResume } from "@/modules/agents/lib/resume";
+import { restoreAgentResumes } from "@/modules/agents/lib/resumeSync";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import type { Tab } from "@/modules/tabs";
 import { DEFAULT_SPACE_ID } from "@/modules/tabs/lib/useTabs";
@@ -79,11 +81,17 @@ export function useSpacesBoot({
         }
 
         const restored: Tab[] = [];
+        const resumes: Record<number, AgentResume> = {};
         for (const space of spaces) {
           const st = states.get(space.id);
           if (!st) continue;
-          restored.push(...hydrateTabs(st.tabs, space.id, allocId));
+          restored.push(...hydrateTabs(st.tabs, space.id, allocId, resumes));
         }
+        await usePreferencesStore
+          .getState()
+          .init()
+          .catch(() => {});
+        const resumeAgents = usePreferencesStore.getState().resumeAgentSessions;
 
         const active =
           activeId && spaces.some((s) => s.id === activeId)
@@ -114,6 +122,9 @@ export function useSpacesBoot({
         const inActive = restored.filter((t) => t.spaceId === active);
         const idx = states.get(active)?.activeTabIndex ?? 0;
         const activeTab = inActive[idx] ?? inActive[0] ?? restored[0];
+        // Same tick as replaceTabs, so the resume bridge never sees the
+        // restored entries next to the pre-boot tabs and prunes them.
+        restoreAgentResumes(resumes, resumeAgents);
         replaceTabs(restored, activeTab.id);
       } catch (e) {
         console.error("[terax] spaces boot failed:", e);

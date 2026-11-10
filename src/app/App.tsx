@@ -17,6 +17,7 @@ import {
   AgentNotificationsBridge,
   findAgentLauncher,
   nextAttentionTarget,
+  useAgentResume,
   validateAgentLaunchCommand,
 } from "@/modules/agents";
 import {
@@ -296,6 +297,8 @@ export default function App() {
     activeSpaceId: activeSpaceId ?? DEFAULT_SPACE_ID,
     enabled: spacesHydrated,
   });
+
+  useAgentResume(tabs);
 
   const prevSpaceRef = useRef(activeSpaceId);
   useEffect(() => {

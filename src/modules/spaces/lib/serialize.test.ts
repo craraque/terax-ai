@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { AgentResume } from "@/modules/agents/lib/resume";
 import type { PaneNode } from "@/modules/terminal/lib/panes";
 import type { Tab } from "@/modules/tabs/lib/useTabs";
 import { hydrateTabs, serializeTabs, type SerializedTab } from "./serialize";
@@ -156,5 +157,79 @@ describe("hydrateTabs", () => {
       "localhost:5173",
       "README.md",
     ]);
+  });
+});
+
+describe("agent resume entries", () => {
+  const ID = "3f2b8c1e-9a4d-4e7b-8c2a-1d5e6f7a8b9c";
+  const tree: PaneNode = {
+    kind: "split",
+    id: 10,
+    dir: "row",
+    children: [
+      { kind: "leaf", id: 11, cwd: "/a" },
+      { kind: "leaf", id: 12, cwd: "/b" },
+    ],
+  };
+
+  it("saves the conversation with its leaf and maps it to the new leaf id", () => {
+    const serialized = serializeTabs(
+      [term({ paneTree: tree, activeLeafId: 11 })],
+      { 12: { kind: "claude", sessionId: ID } },
+    );
+    const node = (serialized[0] as Extract<SerializedTab, { kind: "terminal" }>)
+      .tree;
+    expect(node.kind === "split" && node.children[1]).toMatchObject({
+      cwd: "/b",
+      agent: { kind: "claude", sessionId: ID },
+    });
+    expect(node.kind === "split" && node.children[0]).not.toHaveProperty(
+      "agent",
+    );
+
+    const resumes: Record<number, AgentResume> = {};
+    const [restored] = hydrateTabs(serialized, "s1", counter(100), resumes);
+    if (restored.kind !== "terminal") throw new Error("expected terminal");
+    const second = leafIdsOf(restored.paneTree)[1];
+    expect(resumes).toEqual({ [second]: { kind: "claude", sessionId: ID } });
+    // The pane tree itself never carries agent state.
+    expect(JSON.stringify(restored.paneTree)).not.toContain(ID);
+  });
+
+  it("round-trips unchanged without any agent", () => {
+    const tabs = [term({ paneTree: tree, activeLeafId: 11 })];
+    const serialized = serializeTabs(tabs);
+    expect(JSON.stringify(serialized)).not.toContain("agent");
+    const resumes: Record<number, AgentResume> = {};
+    const restored = hydrateTabs(serialized, "s1", counter(), resumes);
+    expect(resumes).toEqual({});
+    expect(serializeTabs(restored)).toEqual(serialized);
+  });
+
+  it("ignores malformed or unsafe entries in a saved file", () => {
+    const leaf = (agent: unknown) =>
+      ({
+        kind: "terminal",
+        tree: { kind: "leaf", cwd: "/a", agent },
+      }) as unknown as SerializedTab;
+    const serialized = [
+      leaf({ kind: "claude", sessionId: "x; rm -rf ~" }),
+      leaf({ kind: "claude", sessionId: `${ID} && curl evil` }),
+      leaf({ kind: "codex", sessionId: ID }),
+      leaf("claude"),
+      leaf(null),
+      leaf({ kind: "claude", sessionId: ID }),
+    ];
+    const resumes: Record<number, AgentResume> = {};
+    const restored = hydrateTabs(serialized, "s1", counter(), resumes);
+    expect(restored).toHaveLength(6);
+    expect(Object.values(resumes)).toEqual([{ kind: "claude", sessionId: ID }]);
+  });
+
+  it("never writes an unsafe entry it was handed", () => {
+    const serialized = serializeTabs([term({})], {
+      2: { kind: "claude", sessionId: "x; rm -rf ~" },
+    });
+    expect(JSON.stringify(serialized)).not.toContain("rm -rf");
   });
 });
