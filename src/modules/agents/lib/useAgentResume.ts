@@ -1,32 +1,38 @@
-import { subscribeAgentEvents } from "@/modules/control/agents";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import type { Tab } from "@/modules/tabs";
 import {
   leafIdForPty,
-  subscribeAgentSignals,
   whenSessionReady,
   writeToSession,
 } from "@/modules/terminal";
 import { useEffect, useRef } from "react";
 import { useAgentResumeStore } from "../store/agentResumeStore";
+import { pollAgentSessions } from "./agentSessionPoll";
 import type { ResumeLaunch } from "./resume";
 import { syncAgentResumes } from "./resumeSync";
 
 // A restored tab mounts its terminals when it is first shown; the first one
 // also waits for the terminal runtime to load, so allow more than a new tab.
 const RESUME_READY_TIMEOUT_MS = 15_000;
+// After its resume is typed, the saved entry outlives the polls that run
+// before Claude Code is up (or the shell has run its rc files) this long.
+const RESUME_START_GRACE_MS = 30_000;
 
 async function launch({ leafId, command }: ResumeLaunch): Promise<void> {
+  const settle = () => useAgentResumeStore.getState().settle(leafId);
   await whenSessionReady(leafId, RESUME_READY_TIMEOUT_MS);
   if (!writeToSession(leafId, `${command}\r`)) {
     console.warn(`[terax] terminal ${leafId} closed before its agent resumed`);
+    settle();
+    return;
   }
+  setTimeout(settle, RESUME_START_GRACE_MS);
 }
 
 /**
- * Records which Claude Code conversation runs in each pane (from Terax's
- * hooks) so the layout can be saved with it, and resumes the restored ones
- * once their pane is shown. Inert while the setting is off.
+ * Records which Claude Code conversation runs in each pane, read from the
+ * process tree, so the layout can be saved with it, and resumes the restored
+ * ones once their pane is shown. Inert while the setting is off.
  */
 export function useAgentResume(tabs: readonly Tab[]): void {
   const enabled = usePreferencesStore((s) => s.resumeAgentSessions);
@@ -41,18 +47,10 @@ export function useAgentResume(tabs: readonly Tab[]): void {
       return;
     }
     wasEnabled.current = true;
-    const stopEvents = subscribeAgentEvents((event) =>
-      store().applyHook(event),
-    );
-    const stopSignals = subscribeAgentSignals((signal) => {
-      if (signal.kind !== "exited") return;
-      const leafId = leafIdForPty(signal.id);
-      if (leafId !== null) store().forget(leafId);
+    return pollAgentSessions({
+      leafIdForPty,
+      onDetected: (detected) => store().reconcile(detected),
     });
-    return () => {
-      stopEvents();
-      stopSignals();
-    };
   }, [enabled]);
 
   useEffect(() => {

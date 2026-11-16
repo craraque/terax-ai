@@ -1,29 +1,16 @@
 import { describe, expect, it } from "vitest";
-import type { AgentHookEvent } from "../model/types";
 import {
   type AgentResumes,
   agentResumeCommand,
-  applyResumeHook,
   isResumableSessionId,
   parseAgentResume,
   planResumeLaunches,
+  reconcileResumes,
   retainResumes,
 } from "./resume";
 
 const ID = "3f2b8c1e-9a4d-4e7b-8c2a-1d5e6f7a8b9c";
 const OTHER = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d";
-
-function hook(over: Partial<AgentHookEvent>): AgentHookEvent {
-  return {
-    paneId: 7,
-    ptyId: 70,
-    agent: "claude",
-    kind: "session-start",
-    sessionId: ID,
-    at: 1,
-    ...over,
-  };
-}
 
 describe("session id validation", () => {
   it("accepts only canonical UUIDs", () => {
@@ -94,45 +81,55 @@ describe("agentResumeCommand", () => {
   });
 });
 
-describe("applyResumeHook", () => {
-  it("records the session from session-start and prompt hooks", () => {
-    const started = applyResumeHook({}, hook({}));
-    expect(started).toEqual({ 7: { kind: "claude", sessionId: ID } });
-    const prompted = applyResumeHook(
-      {},
-      hook({ kind: "prompt", sessionId: OTHER }),
-    );
-    expect(prompted).toEqual({ 7: { kind: "claude", sessionId: OTHER } });
+describe("reconcileResumes", () => {
+  const none: ReadonlySet<number> = new Set();
+  const a = { kind: "claude", sessionId: ID } as const;
+  const b = { kind: "claude", sessionId: OTHER } as const;
+
+  it("records exactly the conversations running now", () => {
+    expect(reconcileResumes({}, { 1: a, 2: b }, none, none)).toEqual({
+      1: a,
+      2: b,
+    });
+    // An agent that exited is no longer resumed; a /clear follows the new id.
+    expect(reconcileResumes({ 1: a, 2: b }, { 2: a }, none, none)).toEqual({
+      2: a,
+    });
   });
 
-  it("follows a new conversation in the same pane", () => {
-    const first = applyResumeHook({}, hook({}));
-    const cleared = applyResumeHook(
-      applyResumeHook(first, hook({ kind: "session-end" })),
-      hook({ sessionId: OTHER, reason: "clear" }),
-    );
-    expect(cleared).toEqual({ 7: { kind: "claude", sessionId: OTHER } });
+  it("never drops or overwrites a restored pane that has not resumed", () => {
+    const resumes: AgentResumes = { 1: a, 2: b };
+    const waiting = new Set([1, 2]);
+    expect(reconcileResumes(resumes, {}, waiting, none)).toBe(resumes);
+    expect(reconcileResumes(resumes, { 1: b }, waiting, none)).toBe(resumes);
+    expect(reconcileResumes(resumes, { 3: a }, waiting, none)).toEqual({
+      1: a,
+      2: b,
+      3: a,
+    });
   });
 
-  it("forgets the pane when the agent ends its session", () => {
-    const first = applyResumeHook({}, hook({}));
-    expect(applyResumeHook(first, hook({ kind: "session-end" }))).toEqual({});
+  it("keeps a just-resumed pane until its agent shows up", () => {
+    const resumes: AgentResumes = { 1: a };
+    const starting = new Set([1]);
+    expect(reconcileResumes(resumes, {}, none, starting)).toBe(resumes);
+    expect(reconcileResumes(resumes, { 1: b }, none, starting)).toEqual({
+      1: b,
+    });
   });
 
-  it("ignores other agents, unsafe ids and late non-recording hooks", () => {
-    const empty: AgentResumes = {};
-    expect(applyResumeHook(empty, hook({ agent: "codex" }))).toBe(empty);
-    expect(applyResumeHook(empty, hook({ sessionId: "x; rm -rf ~" }))).toBe(
-      empty,
-    );
-    expect(applyResumeHook(empty, hook({ sessionId: undefined }))).toBe(empty);
-    expect(applyResumeHook(empty, hook({ kind: "stop" }))).toBe(empty);
-    expect(applyResumeHook(empty, hook({ kind: "notification" }))).toBe(empty);
+  it("ignores detected entries with an unsafe id", () => {
+    const unsafe = {
+      1: { kind: "claude", sessionId: "x; rm -rf ~" },
+    } as unknown as AgentResumes;
+    expect(reconcileResumes({}, unsafe, none, none)).toEqual({});
   });
 
   it("returns the same object when nothing changed", () => {
-    const first = applyResumeHook({}, hook({}));
-    expect(applyResumeHook(first, hook({ kind: "prompt" }))).toBe(first);
+    const resumes: AgentResumes = { 1: a };
+    expect(reconcileResumes(resumes, { 1: { ...a } }, none, none)).toBe(
+      resumes,
+    );
   });
 });
 

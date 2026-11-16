@@ -64,7 +64,7 @@ fn children_listed(contents: &str) -> bool {
 /// Parent pid from `/proc/<pid>/stat`: `pid (comm) state ppid ...` where
 /// `comm` may itself contain spaces and parentheses, so anchor on the last `)`.
 #[cfg(any(target_os = "linux", test))]
-fn stat_parent(stat: &str) -> Option<u32> {
+pub(super) fn stat_parent(stat: &str) -> Option<u32> {
     let after = &stat[stat.rfind(')')? + 1..];
     after.split_whitespace().nth(1)?.parse().ok()
 }

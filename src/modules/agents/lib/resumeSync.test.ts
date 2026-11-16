@@ -36,7 +36,11 @@ const restored = {
 } as const;
 
 beforeEach(() => {
-  useAgentResumeStore.setState({ resumes: {}, pending: new Set() });
+  useAgentResumeStore.setState({
+    resumes: {},
+    pending: new Set(),
+    starting: new Set(),
+  });
 });
 
 describe("agent resume on restore", () => {
@@ -93,10 +97,49 @@ describe("agent resume on restore", () => {
     expect([...state.pending]).toEqual([21]);
   });
 
-  it("forgets a pane whose agent exited before its tab was shown", () => {
+  it("keeps unvisited restored panes through detection polls", () => {
     restoreAgentResumes(restored, true);
-    useAgentResumeStore.getState().forget(21);
-    const tabs = [terminal(2, { kind: "leaf", id: 21 }, false)];
-    expect(syncAgentResumes(tabs, true, commands)).toEqual([]);
+    const tabs = [
+      terminal(1, split, false),
+      terminal(2, { kind: "leaf", id: 21 }, true),
+    ];
+    syncAgentResumes(tabs, true, commands);
+    const store = useAgentResumeStore.getState;
+
+    // Nothing runs yet: pane 11 was just resumed, pane 21 was never shown.
+    store().reconcile({});
+    expect(store().resumes).toEqual(restored);
+
+    // Pane 12 starts Claude; it is recorded next to the restored ones.
+    store().reconcile({ 12: { kind: "claude", sessionId: B } });
+    expect(store().resumes).toEqual({
+      ...restored,
+      12: { kind: "claude", sessionId: B },
+    });
+
+    // Once pane 11's resume settled, detection alone decides for it.
+    store().settle(11);
+    store().reconcile({});
+    expect(store().resumes).toEqual({ 21: restored[21] });
+    expect([...store().pending]).toEqual([21]);
+  });
+
+  it("stops treating a resumed pane as starting once its agent runs", () => {
+    restoreAgentResumes({ 11: restored[11] }, true);
+    syncAgentResumes([terminal(1, split, false)], true, commands);
+    const store = useAgentResumeStore.getState;
+    expect([...store().starting]).toEqual([11]);
+    store().reconcile({ 11: restored[11] });
+    expect(store().starting.size).toBe(0);
+    store().reconcile({});
+    expect(store().resumes).toEqual({});
+  });
+
+  it("forgets everything when cleared", () => {
+    restoreAgentResumes(restored, true);
+    useAgentResumeStore.getState().clear();
+    const state = useAgentResumeStore.getState();
+    expect(state.resumes).toEqual({});
+    expect(state.pending.size).toBe(0);
   });
 });

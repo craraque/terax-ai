@@ -1,4 +1,3 @@
-import type { AgentHookEvent } from "../model/types";
 import { validateAgentLaunchCommand } from "./launcher";
 
 /** A coding-agent conversation to reopen in its pane on the next launch. */
@@ -16,13 +15,6 @@ const SESSION_UUID =
 const RESUME_ARGS: Record<AgentResumeKind, (sessionId: string) => string> = {
   claude: (sessionId) => `--resume ${sessionId}`,
 };
-
-// Only hooks that prove the agent is still running record its session; a late
-// event after `session-end` must not bring a closed conversation back.
-const RECORDING_HOOKS: ReadonlySet<AgentHookEvent["kind"]> = new Set([
-  "session-start",
-  "prompt",
-]);
 
 export function isResumableSessionId(value: unknown): value is string {
   return typeof value === "string" && SESSION_UUID.test(value);
@@ -52,34 +44,45 @@ export function agentResumeCommand(
   return `${command.command} ${RESUME_ARGS[parsed.kind](parsed.sessionId)}`;
 }
 
-function without(resumes: AgentResumes, leafId: number): AgentResumes {
-  if (!(leafId in resumes)) return resumes;
-  const next = { ...resumes };
-  delete next[leafId];
-  return next;
+/**
+ * The conversations to save: exactly what the process tree shows running now,
+ * except for restored panes whose resume has not run yet (`waiting`), which
+ * keep their saved entry untouched, and panes whose resume was just typed
+ * (`starting`), which keep it until the agent shows up under their shell.
+ */
+export function reconcileResumes(
+  resumes: AgentResumes,
+  detected: AgentResumes,
+  waiting: ReadonlySet<number>,
+  starting: ReadonlySet<number>,
+): AgentResumes {
+  const next: Record<number, AgentResume> = {};
+  for (const [key, resume] of Object.entries(detected)) {
+    const leafId = Number(key);
+    const parsed = parseAgentResume(resume);
+    if (parsed && !waiting.has(leafId)) next[leafId] = parsed;
+  }
+  for (const [key, resume] of Object.entries(resumes)) {
+    const leafId = Number(key);
+    if (waiting.has(leafId) || (starting.has(leafId) && !(leafId in next))) {
+      next[leafId] = resume;
+    }
+  }
+  return sameResumes(resumes, next) ? resumes : next;
 }
 
-/** Tracks which conversation each pane runs from the agent's own hooks. */
-export function applyResumeHook(
-  resumes: AgentResumes,
-  event: AgentHookEvent,
-): AgentResumes {
-  if (event.agent !== "claude") return resumes;
-  if (event.kind === "session-end") return without(resumes, event.paneId);
-  if (!RECORDING_HOOKS.has(event.kind)) return resumes;
-  if (!isResumableSessionId(event.sessionId)) return resumes;
-  if (resumes[event.paneId]?.sessionId === event.sessionId) return resumes;
-  return {
-    ...resumes,
-    [event.paneId]: { kind: "claude", sessionId: event.sessionId },
-  };
-}
-
-export function forgetResume(
-  resumes: AgentResumes,
-  leafId: number,
-): AgentResumes {
-  return without(resumes, leafId);
+function sameResumes(a: AgentResumes, b: AgentResumes): boolean {
+  const keys = Object.keys(a);
+  if (keys.length !== Object.keys(b).length) return false;
+  return keys.every((key) => {
+    const mine = a[Number(key)];
+    const other = b[Number(key)];
+    return (
+      other !== undefined &&
+      other.kind === mine.kind &&
+      other.sessionId === mine.sessionId
+    );
+  });
 }
 
 /** Drops entries for panes that no longer exist. */

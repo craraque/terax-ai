@@ -1,12 +1,10 @@
 import { create } from "zustand";
-import type { AgentHookEvent } from "../model/types";
 import {
   type AgentResumeKind,
   type AgentResumes,
-  applyResumeHook,
-  forgetResume,
   planResumeLaunches,
   type ResumeLaunch,
+  reconcileResumes,
   retainResumes,
 } from "../lib/resume";
 
@@ -15,54 +13,73 @@ type AgentResumeState = {
   resumes: AgentResumes;
   /** Restored panes whose resume command has not been sent yet. */
   pending: ReadonlySet<number>;
+  /** Panes whose resume was just typed and whose agent may not be up yet. */
+  starting: ReadonlySet<number>;
   restore: (resumes: AgentResumes) => void;
-  applyHook: (event: AgentHookEvent) => void;
-  forget: (leafId: number) => void;
+  /** Replaces the live panes' entries with what the process tree shows. */
+  reconcile: (detected: AgentResumes) => void;
   retain: (leafIds: ReadonlySet<number>) => void;
   /** Removes and returns the launches due now, so each pane resumes once. */
   takeLaunches: (
     mountedLeafIds: ReadonlySet<number>,
     launchCommandFor: (kind: AgentResumeKind) => string,
   ) => ResumeLaunch[];
+  /** The pane's resume had its chance to start; detection owns it now. */
+  settle: (leafId: number) => void;
   clear: () => void;
 };
 
 const NONE: ReadonlySet<number> = new Set();
 
+function withoutIds(
+  ids: ReadonlySet<number>,
+  drop: (id: number) => boolean,
+): ReadonlySet<number> {
+  return [...ids].some(drop)
+    ? new Set([...ids].filter((id) => !drop(id)))
+    : ids;
+}
+
 export const useAgentResumeStore = create<AgentResumeState>((set, get) => ({
   resumes: {},
   pending: NONE,
+  starting: NONE,
 
   restore: (resumes) =>
     set({
       resumes,
       pending: new Set(Object.keys(resumes).map(Number)),
+      starting: NONE,
     }),
 
-  applyHook: (event) =>
+  reconcile: (detected) =>
     set((s) => {
-      const resumes = applyResumeHook(s.resumes, event);
-      return resumes === s.resumes ? s : { resumes };
-    }),
-
-  forget: (leafId) =>
-    set((s) => {
-      const resumes = forgetResume(s.resumes, leafId);
-      if (resumes === s.resumes && !s.pending.has(leafId)) return s;
-      const pending = new Set(s.pending);
-      pending.delete(leafId);
-      return { resumes, pending };
+      const resumes = reconcileResumes(
+        s.resumes,
+        detected,
+        s.pending,
+        s.starting,
+      );
+      // Once its agent is seen running, a starting pane is a live one.
+      const starting = withoutIds(s.starting, (id) => id in detected);
+      if (resumes === s.resumes && starting === s.starting) return s;
+      return { resumes, starting };
     }),
 
   retain: (leafIds) =>
     set((s) => {
       const resumes = retainResumes(s.resumes, leafIds);
-      const stale = [...s.pending].some((id) => !leafIds.has(id));
-      if (resumes === s.resumes && !stale) return s;
-      const pending = stale
-        ? new Set([...s.pending].filter((id) => leafIds.has(id)))
-        : s.pending;
-      return { resumes, pending };
+      const gone = (id: number) => !leafIds.has(id);
+      const pending = withoutIds(s.pending, gone);
+      const starting = withoutIds(s.starting, gone);
+      if (
+        resumes === s.resumes &&
+        pending === s.pending &&
+        starting === s.starting
+      ) {
+        return s;
+      }
+      return { resumes, pending, starting };
     }),
 
   takeLaunches: (mountedLeafIds, launchCommandFor) => {
@@ -74,14 +91,29 @@ export const useAgentResumeStore = create<AgentResumeState>((set, get) => ({
       mountedLeafIds,
       launchCommandFor,
     );
-    if (plan.pending !== s.pending) set({ pending: plan.pending });
+    if (plan.pending !== s.pending) {
+      const starting = new Set(s.starting);
+      for (const { leafId } of plan.launches) starting.add(leafId);
+      set({
+        pending: plan.pending,
+        starting: plan.launches.length > 0 ? starting : s.starting,
+      });
+    }
     return plan.launches;
   },
 
+  settle: (leafId) =>
+    set((s) => {
+      const starting = withoutIds(s.starting, (id) => id === leafId);
+      return starting === s.starting ? s : { starting };
+    }),
+
   clear: () =>
     set((s) =>
-      Object.keys(s.resumes).length === 0 && s.pending.size === 0
+      Object.keys(s.resumes).length === 0 &&
+      s.pending.size === 0 &&
+      s.starting.size === 0
         ? s
-        : { resumes: {}, pending: NONE },
+        : { resumes: {}, pending: NONE, starting: NONE },
     ),
 }));

@@ -1,4 +1,5 @@
 pub(crate) mod agent_detect;
+mod agent_sessions;
 mod da_filter;
 mod foreground;
 mod gate;
@@ -425,6 +426,29 @@ pub fn pty_has_foreground_job(state: tauri::State<PtyState>, id: u32) -> Result<
     {
         Ok(foreground::shell_has_children(shell_pid))
     }
+}
+
+/// The Claude Code conversation running in each of this webview's terminals,
+/// found from the process tree (no agent hooks needed).
+#[tauri::command]
+pub async fn pty_agent_sessions(
+    webview: tauri::Webview,
+    state: tauri::State<'_, PtyState>,
+) -> Result<Vec<agent_sessions::PtyAgentSession>, String> {
+    let shells: Vec<(u32, u32)> = state
+        .sessions
+        .read()
+        .unwrap()
+        .iter()
+        .filter(|(_, session)| {
+            &*session.owner == webview.label() && !session.finished.load(Ordering::Acquire)
+        })
+        .map(|(id, session)| (*id, session.shell_pid))
+        .collect();
+    if shells.is_empty() {
+        return Ok(Vec::new());
+    }
+    crate::modules::fs::blocking(move || Ok(agent_sessions::detect(&shells))).await
 }
 
 // A fresh webview load orphans the previous frontend's sessions in this still

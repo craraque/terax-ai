@@ -14,7 +14,6 @@ import {
   type OsNotificationResult,
   testAgentOsNotification,
 } from "@/modules/agents/lib/notify";
-import { enableAgentHooks } from "@/modules/control/agents";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import type { ThemePref } from "@/modules/settings/store";
 import {
@@ -177,19 +176,6 @@ export function GeneralSection() {
       .then(setWslDistros)
       .catch(() => {});
   }, []);
-
-  const onToggleResumeAgents = async (next: boolean) => {
-    if (next) {
-      // Session ids come from the hooks, so they must be in place first.
-      try {
-        await enableAgentHooks("claude");
-      } catch (e) {
-        console.error("could not enable Claude Code hooks", e);
-        return;
-      }
-    }
-    await setResumeAgentSessions(next);
-  };
 
   const onToggleAutostart = async (next: boolean) => {
     try {
@@ -614,11 +600,11 @@ export function GeneralSection() {
         </SettingRow>
         <SettingRow
           title="Resume coding agents on launch"
-          description="Reopen the Claude Code conversation that was running in each terminal when Terax quit. Installs Terax's Claude Code hooks."
+          description="Reopen the Claude Code conversation that was running in each terminal when Terax quit."
         >
           <Switch
             checked={resumeAgentSessions}
-            onCheckedChange={(v) => void onToggleResumeAgents(v)}
+            onCheckedChange={(v) => void setResumeAgentSessions(v)}
           />
         </SettingRow>
       </div>
